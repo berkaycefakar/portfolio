@@ -182,7 +182,7 @@ const crate = document.getElementById("crate");
 
 crate.innerHTML = PROJECTS.map(
   (p, i) => `
-  <article class="record" data-idx="${i}">
+  <article class="record" data-idx="${i}" style="--d:${(i % 6) * 90}ms">
     <div class="record__scene" tabindex="0" role="button"
          aria-label="Open details for ${p.name}">
       <div class="record__disc">
@@ -302,6 +302,64 @@ const counterIO = new IntersectionObserver((entries) => {
 }, { threshold: 0.6 });
 document.querySelectorAll("[data-count]").forEach((el) => counterIO.observe(el));
 
+/* ---------- crate entrance: records rise out of the box ---------- */
+const recordIO = new IntersectionObserver(
+  (entries) => entries.forEach((en) => en.isIntersecting && en.target.classList.add("is-in")),
+  { threshold: 0.2, rootMargin: "0px 0px -8% 0px" }
+);
+document.querySelectorAll(".record").forEach((el) => recordIO.observe(el));
+
+/* ---------- scroll engine: progress bar, parallax, velocity lean ---------- */
+const progressBar = document.querySelector(".progress");
+const parallaxEls = [...document.querySelectorAll("[data-parallax]")];
+const crateEl = document.querySelector(".crate");
+let lastY = scrollY, velocity = 0;
+window.SCROLL = { y: 0, v: 0 }; // read by the 3D scene
+
+function onScrollFrame() {
+  const max = document.documentElement.scrollHeight - innerHeight;
+  const y = scrollY;
+  velocity += (y - lastY - velocity) * 0.12; // smoothed
+  lastY = y;
+  SCROLL.y = y;
+  SCROLL.v = velocity;
+
+  progressBar.style.width = (max > 0 ? (y / max) * 100 : 0) + "%";
+
+  // records lean with scroll velocity, like flipping through a crate
+  crateEl.style.setProperty("--wobble", Math.max(-6, Math.min(6, velocity * 0.06)).toFixed(2));
+
+  // section titles drift slower than the page
+  for (const el of parallaxEls) {
+    const r = el.getBoundingClientRect();
+    const offset = (r.top + r.height / 2 - innerHeight / 2) * +el.dataset.parallax;
+    el.style.transform = `translateY(${offset.toFixed(1)}px)`;
+  }
+  requestAnimationFrame(onScrollFrame);
+}
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  requestAnimationFrame(onScrollFrame);
+}
+
+/* ---------- Lenis smooth scrolling (optional, CDN) ---------- */
+try {
+  const { default: Lenis } = await import("https://unpkg.com/lenis@1.1.14/dist/lenis.mjs");
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    document.documentElement.style.scrollBehavior = "auto";
+    const lenis = new Lenis({ lerp: 0.09, wheelMultiplier: 1.05 });
+    const raf = (t) => { lenis.raf(t); requestAnimationFrame(raf); };
+    requestAnimationFrame(raf);
+    document.querySelectorAll('a[href^="#"]').forEach((a) =>
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        lenis.scrollTo(a.getAttribute("href"), { duration: 1.4 });
+      })
+    );
+  }
+} catch (err) {
+  console.warn("Lenis disabled:", err.message);
+}
+
 /* ---------- cursor glow ---------- */
 const glow = document.querySelector(".cursor-glow");
 window.addEventListener("pointermove", (e) => {
@@ -380,31 +438,69 @@ try {
   const key = new THREE.DirectionalLight(0xff4fd8, 2.2); key.position.set(4, 6, 5); scene.add(key);
   const rim = new THREE.DirectionalLight(0x22d3ee, 1.6); rim.position.set(-5, -2, 4); scene.add(rim);
 
-  /* -- layout: park the vinyl on the right on wide screens -- */
+  /* -- the vinyl journey: scroll scrubs the record through the page -- */
   let mouseX = 0, mouseY = 0;
   window.addEventListener("pointermove", (e) => {
     mouseX = (e.clientX / innerWidth) * 2 - 1;
     mouseY = (e.clientY / innerHeight) * 2 - 1;
   });
 
+  let keyframes = [];
+  let wide = true;
+
   function resize() {
-    const { clientWidth: w, clientHeight: h } = canvas;
+    const w = innerWidth, h = innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    const wide = w > 900;
-    vinyl.position.x = wide ? 3.4 : 0;
-    vinyl.position.y = wide ? 0.2 : 2.1;
-    vinyl.scale.setScalar(wide ? 1 : 0.62);
+    wide = w > 900;
+
+    // scroll keyframes: {at: scrollY, x, y, s (scale), o (opacity)}
+    const col = document.getElementById("collection").offsetTop;
+    const about = document.getElementById("about").offsetTop;
+    const contact = document.getElementById("contact").offsetTop;
+    const mx = wide ? 1 : 0.35;               // squeeze x-travel on mobile
+    const ms = wide ? 1 : 0.62;
+    keyframes = [
+      { at: 0,                x:  3.4 * mx, y: wide ? 0.2 : 2.1, s: 1.0 * ms,  o: 1 },   // hero: stage right
+      { at: col - h * 0.6,    x: -4.4 * mx, y: 0.9,              s: 0.6 * ms,  o: 0.9 }, // slides left over the crate
+      { at: about - h * 0.5,  x: -7.5,      y: 0.4,              s: 0.45 * ms, o: 0 },   // exits during liner notes
+      { at: contact - h * 1.1,x: -5.5 * mx, y: -0.6,             s: 0.7 * ms,  o: 0.5 }, // sneaks back in
+      { at: contact - h * 0.2,x:  0,        y:  0.15,            s: 1.25 * ms, o: 1 },   // finale: behind the title
+    ];
   }
   resize();
   window.addEventListener("resize", resize);
 
+  const smooth = (k) => k * k * (3 - 2 * k);
+  const lerp = (a, b, k) => a + (b - a) * k;
+
+  function journey(y) {
+    let a = keyframes[0], b = keyframes[0];
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (y >= keyframes[i].at) { a = keyframes[i]; b = keyframes[i + 1]; }
+    }
+    const k = smooth(Math.max(0, Math.min(1, (y - a.at) / Math.max(1, b.at - a.at))));
+    return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), s: lerp(a.s, b.s, k), o: lerp(a.o, b.o, k) };
+  }
+
   renderer.setAnimationLoop((t) => {
+    const sc = window.SCROLL || { y: scrollY, v: 0 };
     if (!reducedMotion) {
-      vinyl.rotation.y = t / 2800;                       // the spin
-      vinyl.rotation.x = Math.PI / 2.35 + mouseY * 0.06; // parallax
+      const p = journey(sc.y);
+      vinyl.position.x = p.x;
+      vinyl.position.y = p.y;
+      vinyl.scale.setScalar(p.s);
+      vinyl.visible = p.o > 0.02;
+      vinyl.material.forEach?.((m) => { m.transparent = true; m.opacity = p.o; });
+
+      // spin = time + scroll scrub + velocity "scratch"
+      vinyl.rotation.y = t / 2800 + sc.y * 0.0035 + sc.v * 0.01;
+      vinyl.rotation.x = Math.PI / 2.35 + mouseY * 0.06;
       vinyl.rotation.z = -0.25 + mouseX * 0.08;
+
+      // starfield drifts against the scroll for depth
+      points.position.y = sc.y * 0.0012;
       points.rotation.y = t / 40000;
     }
     renderer.render(scene, camera);
