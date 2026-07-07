@@ -309,12 +309,47 @@ const recordIO = new IntersectionObserver(
 );
 document.querySelectorAll(".record").forEach((el) => recordIO.observe(el));
 
-/* ---------- scroll engine: progress bar, parallax, velocity lean ---------- */
+/* ---------- letter-by-letter reveal for the contact title ---------- */
+const contactTitle = document.querySelector(".contact__title");
+let charCount = 0;
+(function splitChars(node) {
+  [...node.childNodes].forEach((n) => {
+    if (n.nodeType !== Node.TEXT_NODE) return splitChars(n);
+    const frag = document.createDocumentFragment();
+    for (const ch of n.textContent) {
+      if (ch.trim() === "") { frag.append(ch); continue; }
+      const s = document.createElement("span");
+      s.className = "char";
+      s.style.setProperty("--cd", `${charCount++ * 28}ms`);
+      s.textContent = ch;
+      frag.append(s);
+    }
+    n.replaceWith(frag);
+  });
+})(contactTitle);
+io.observe(contactTitle); // reuses the .is-in observer
+
+/* ---------- master frame loop: progress, parallax, lean, marquee, glow, nav ---------- */
 const progressBar = document.querySelector(".progress");
 const parallaxEls = [...document.querySelectorAll("[data-parallax]")];
 const crateEl = document.querySelector(".crate");
+const navEl = document.querySelector(".nav");
+const marqueeTrack = document.querySelector(".marquee__track");
+const glow = document.querySelector(".cursor-glow");
+
 let lastY = scrollY, velocity = 0;
+let marqueeX = 0, marqueeHalf = 0;
+let pointerX = innerWidth / 2, pointerY = innerHeight / 2, glowX = pointerX, glowY = pointerY;
 window.SCROLL = { y: 0, v: 0 }; // read by the 3D scene
+
+window.addEventListener("pointermove", (e) => {
+  pointerX = e.clientX; pointerY = e.clientY;
+  glow.classList.add("is-on");
+}, { passive: true });
+
+const measureMarquee = () => (marqueeHalf = marqueeTrack.scrollWidth / 2);
+measureMarquee();
+window.addEventListener("resize", measureMarquee);
 
 function onScrollFrame() {
   const max = document.documentElement.scrollHeight - innerHeight;
@@ -326,8 +361,22 @@ function onScrollFrame() {
 
   progressBar.style.width = (max > 0 ? (y / max) * 100 : 0) + "%";
 
+  // nav ducks out of the way while scrolling down
+  navEl.classList.toggle("is-hidden", velocity > 3 && y > 200);
+
   // records lean with scroll velocity, like flipping through a crate
   crateEl.style.setProperty("--wobble", Math.max(-6, Math.min(6, velocity * 0.06)).toFixed(2));
+
+  // marquee speed & direction react to the scroll
+  marqueeX -= 0.7 + Math.min(Math.abs(velocity) * 0.12, 5) * Math.sign(velocity || 1);
+  if (marqueeX <= -marqueeHalf) marqueeX += marqueeHalf;
+  if (marqueeX > 0) marqueeX -= marqueeHalf;
+  marqueeTrack.style.transform = `translate3d(${marqueeX.toFixed(1)}px,0,0)`;
+
+  // glow trails the pointer (composited transform, no layout)
+  glowX += (pointerX - glowX) * 0.14;
+  glowY += (pointerY - glowY) * 0.14;
+  glow.style.transform = `translate3d(${(glowX - 250).toFixed(1)}px, ${(glowY - 250).toFixed(1)}px, 0)`;
 
   // section titles drift slower than the page
   for (const el of parallaxEls) {
@@ -360,13 +409,6 @@ try {
   console.warn("Lenis disabled:", err.message);
 }
 
-/* ---------- cursor glow ---------- */
-const glow = document.querySelector(".cursor-glow");
-window.addEventListener("pointermove", (e) => {
-  glow.style.left = e.clientX + "px";
-  glow.style.top = e.clientY + "px";
-});
-
 /* ============================================================
    Three.js hero — spinning vinyl + drifting particles
    (fails silently if the CDN is unreachable)
@@ -376,8 +418,10 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const THREE = await import("three");
   const canvas = document.getElementById("hero-canvas");
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  // cap the pixel ratio — full retina rendering is the main perf cost
+  const dpr = Math.min(devicePixelRatio, 1.5);
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: dpr < 1.5 });
+  renderer.setPixelRatio(dpr);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
